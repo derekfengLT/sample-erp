@@ -15,7 +15,11 @@ The code deliberately mirrors what 25-year-old C++ looks like:
 Run with: python3 app.py
 """
 
+import json
 import sys
+import urllib.error
+import urllib.request
+
 import db
 
 
@@ -303,51 +307,36 @@ def screen_create_order():
         print("\n  ! No lines entered. Order not created.")
         return
 
-    # ---------------------------------------------------------------------------
-    # STRANGLER FIG EXERCISE: THIS BLOCK IS WHAT YOU WILL REPLACE.
-    #
-    # Currently this calls db.create_order() directly.
-    # After the exercise, this should call the Orders API via HTTP instead.
-    #
-    # The API call signature you're targeting:
-    #   POST http://localhost:8001/orders
-    #   Body (JSON): {
-    #       "customer_id": int,
-    #       "required_date": str,
-    #       "ship_addr1": str,
-    #       "ship_city": str,
-    #       "ship_state": str,
-    #       "ship_zip": str,
-    #       "customer_po": str,
-    #       "notes": str,
-    #       "entered_by": str,
-    #       "lines": [
-    #           {"item_id": int, "qty_ordered": float,
-    #            "unit_price": float, "discount_pct": float},
-    #           ...
-    #       ]
-    #   }
-    #   Response (JSON): {"order_id": int, "order_number": str}
-    # ---------------------------------------------------------------------------
     try:
-        order_id, order_number = db.create_order(
-            customer_id=customer_id,
-            required_date=required_date or None,
-            ship_addr1=ship_addr1,
-            ship_city=ship_city,
-            ship_state=ship_state,
-            ship_zip=ship_zip,
-            notes=notes,
-            entered_by=entered_by,
-            customer_po=customer_po,
-            lines=lines,
+        body = json.dumps({
+            'customer_id': customer_id,
+            'required_date': required_date or None,
+            'ship_addr1': ship_addr1,
+            'ship_city': ship_city,
+            'ship_state': ship_state,
+            'ship_zip': ship_zip,
+            'customer_po': customer_po,
+            'notes': notes,
+            'entered_by': entered_by,
+            'lines': lines,
+        }).encode('utf-8')
+
+        req = urllib.request.Request(
+            'http://localhost:8001/orders',
+            data=body,
+            headers={'Content-Type': 'application/json'},
+            method='POST',
         )
-        print(f"\n  Order created: {order_number} (ID {order_id})")
+        
+        with urllib.request.urlopen(req) as resp:
+            result = json.loads(resp.read().decode('utf-8'))
+        print(f"\n  Order created: {result['order_number']} (ID {result['order_id']})")
+        
+    except urllib.error.HTTPError as e:
+        error_body = json.loads(e.read().decode('utf-8'))
+        print(f"\n  ! Error creating order: {error_body.get('error', str(e))}")
     except Exception as e:
         print(f"\n  ! Error creating order: {e}")
-    # ---------------------------------------------------------------------------
-    # END OF BLOCK TO REPLACE
-    # ---------------------------------------------------------------------------
 
 
 def menu_orders():

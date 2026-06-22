@@ -105,59 +105,87 @@ def create_order_in_db(payload):
     Starter code below — fill in the TODOs.
     """
     import datetime
-
     conn = get_db()
     try:
         customer_id = payload['customer_id']
 
-        # TODO: validate customer exists and is active
-        # cur = conn.execute("SELECT ...", (customer_id,))
-        # customer = cur.fetchone()
-        # if not customer:
-        #     raise ValueError(f"Customer {customer_id} not found")
+        customer = conn.execute(
+            "SELECT customer_id, is_active FROM customers WHERE customer_id = ?",
+            (customer_id,)
+        ).fetchone()
+        if not customer:
+            raise ValueError(f"Customer {customer_id} not found")
+        if not customer['is_active']:
+            raise ValueError(f"Customer {customer_id} is inactive")
 
         lines = payload.get('lines', [])
         if not lines:
             raise ValueError("Order must have at least one line")
 
-        # TODO: validate each line's item_id exists and qty > 0
-        # for line in lines:
-        #     item = conn.execute("SELECT ...", (line['item_id'],)).fetchone()
-        #     if not item:
-        #         raise ValueError(f"Item {line['item_id']} not found")
-        #     if line['qty_ordered'] <= 0:
-        #         raise ValueError("qty_ordered must be positive")
+        subtotal = 0.0
+        prepared_lines = []
+        for i, line in enumerate(lines):
 
-        # TODO: calculate subtotal
-        # subtotal = 0.0
-        # prepared_lines = []
-        # for i, line in enumerate(lines):
-        #     ...
+            item = conn.execute(
+                "SELECT item_id FROM inventory WHERE item_id = ? AND is_active = 1",
+                (line['item_id'],)).fetchone()
 
-        # TODO: calculate tax, freight, total
-        # tax_amount     = round(subtotal * 0.08, 2)
-        # freight_amount = 25.00
-        # total_amount   = round(subtotal + tax_amount + freight_amount, 2)
+            if not item:
+                raise ValueError(f"Item {line['item_id']} not found")
 
-        # TODO: get next order number
-        # order_number = _get_next_order_number(conn)
+            line_total = line['qty_ordered'] * line['unit_price'] * (1 - line['discount_pct'] / 100.0)
 
-        # TODO: insert into orders table
-        # cur = conn.execute("INSERT INTO orders (...) VALUES (...)", (...))
-        # order_id = cur.lastrowid
+            subtotal = subtotal + line_total
 
-        # TODO: insert order lines
-        # for line in prepared_lines:
-        #     conn.execute("INSERT INTO order_lines (...) VALUES (...)", (...))
+            prepared_lines.append({
+                'line_number':  i + 1,
+                'item_id':      line['item_id'],
+                'qty_ordered':  line['qty_ordered'],
+                'unit_price':   line['unit_price'],
+                'discount_pct': line['discount_pct'],
+                'line_total':   round(line_total, 2),
+            })
 
-        # TODO: commit
-        # conn.commit()
+        tax_amount     = round(subtotal * 0.08, 2)
+        freight_amount = 25.00
+        total_amount   = round(subtotal + tax_amount + freight_amount, 2)
+        order_number   = _get_next_order_number(conn)
+        order_date     = datetime.date.today().isoformat()
 
-        # TODO: return actual values
-        raise NotImplementedError(
-            "create_order_in_db() is not yet implemented. "
-            "This is the exercise: implement this function."
+        cur = conn.execute(
+            "INSERT INTO orders "
+            "(order_number, customer_id, order_date, required_date, status, "
+            " ship_addr1, ship_city, ship_state, ship_zip, "
+            " subtotal, tax_amount, freight_amount, total_amount, "
+            " notes, entered_by, customer_po) "
+            "VALUES (?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (order_number, customer_id, order_date, payload['required_date'],
+             payload['ship_addr1'], payload['ship_city'], payload['ship_state'], payload['ship_zip'],
+             round(subtotal, 2), tax_amount, freight_amount, total_amount,
+             payload['notes'], payload['entered_by'], payload['customer_po'])
         )
+        order_id = cur.lastrowid
+
+        for line in prepared_lines:
+
+            conn.execute(
+                "INSERT INTO order_lines "
+                "(order_id, line_number, item_id, qty_ordered, qty_shipped, "
+                " unit_price, discount_pct, line_total) "
+                "VALUES (?, ?, ?, ?, 0.0, ?, ?, ?)",
+                (order_id, line['line_number'], line['item_id'],
+                 line['qty_ordered'], line['unit_price'],
+                 line['discount_pct'], line['line_total'])
+            )
+
+            conn.execute(
+                "UPDATE inventory SET qty_reserved = qty_reserved + ? WHERE item_id = ?",
+                (line['qty_ordered'], line['item_id'])
+            )
+
+
+        conn.commit()
+        return order_id, order_number
 
     finally:
         conn.close()
@@ -191,8 +219,45 @@ def get_order_from_db(order_id):
     }
     Return None if the order is not found.
     """
-    # TODO: implement
-    raise NotImplementedError("get_order_from_db() is not yet implemented (stretch goal).")
+    conn = get_db()
+    try:
+        order = conn.execute(
+            "SELECT * FROM orders WHERE order_id = ?", (order_id,)
+        ).fetchone()
+        if order is None:
+            return None
+
+        lines = conn.execute(
+            "SELECT ol.*, i.sku, i.description "
+            "FROM order_lines ol "
+            "JOIN inventory i ON i.item_id = ol.item_id "
+            "WHERE ol.order_id = ? ORDER BY ol.line_number",
+            (order_id,)
+        ).fetchall()
+
+        return {
+            'order_id':     order['order_id'],
+            'order_number': order['order_number'],
+            'customer_id':  order['customer_id'],
+            'order_date':   order['order_date'],
+            'status':       order['status'],
+            'total_amount': order['total_amount'],
+            'lines': [
+                {
+                    'line_number':  ln['line_number'],
+                    'item_id':      ln['item_id'],
+                    'sku':          ln['sku'],
+                    'description':  ln['description'],
+                    'qty_ordered':  ln['qty_ordered'],
+                    'unit_price':   ln['unit_price'],
+                    'discount_pct': ln['discount_pct'],
+                    'line_total':   ln['line_total'],
+                }
+                for ln in lines
+            ],
+        }
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
